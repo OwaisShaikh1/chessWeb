@@ -60,11 +60,12 @@ show a piece selection prompt.
 ## Deploy to Render
 
 This Blueprint uses Render's Free web-service plan for hobby and test use.
-Render spins a free service down after 15 minutes without inbound traffic; it
-takes about a minute to wake when a request arrives. Free instances have a
-750-hour monthly workspace limit and Render says not to use them for production.
-This may interrupt access during a tournament; use a paid always-on service if
-reliable availability is required. See [Render's free-instance limits](https://render.com/docs/free).
+On Render, the server pings its own health endpoint every two minutes to avoid
+the 15-minute idle spin-down. This uses about 720-744 Free instance hours per
+month, nearly the workspace's 750-hour monthly allowance; other Free services
+can exhaust the shared allowance and be suspended. Free instances are for hobby
+and test use, not production. Use a paid always-on service for a tournament that
+requires reliable availability. See [Render's free-instance limits](https://render.com/docs/free).
 
 1. Push this project to a GitHub repository. `.env` is ignored; do not commit it.
 2. In Render, choose **New + → Blueprint**, connect that repository, and apply

@@ -5,6 +5,7 @@ import { createClient } from "@supabase/supabase-js";
 import express from "express";
 import { createApp } from "./app.js";
 import { GameService } from "./gameService.js";
+import { startRenderKeepAlive } from "./renderKeepAlive.js";
 import { createSocketServer, broadcastGameEvent } from "./socketServer.js";
 import { SupabasePlayerRepository } from "./supabaseRepository.js";
 import { SupabaseTournamentRepository } from "./tournamentRepository.js";
@@ -61,12 +62,18 @@ const server = createServer(app);
 socketServer = createSocketServer(server, gameService, jwtSecret);
 await gameService.restoreActiveGames();
 gameService.startClockTicker();
+let stopRenderKeepAlive: (() => void) | undefined;
 
 server.listen(port, () => {
   console.log(`Friends Chess Championship server listening on port ${port}`);
+  const renderExternalUrl = process.env.RENDER_EXTERNAL_URL;
+  if (renderExternalUrl) {
+    stopRenderKeepAlive = startRenderKeepAlive(renderExternalUrl);
+  }
 });
 
 process.once("SIGTERM", () => {
+  stopRenderKeepAlive?.();
   gameService.stopClockTicker();
   socketServer?.close();
 });
