@@ -73,6 +73,7 @@ h1 span { color: var(--mint); }
 h2 { margin-bottom: 2px; font: 600 25px "Playfair Display", Georgia, serif; }
 label { display: grid; gap: 8px; color: #d3dbe4; font-size: 13px; font-weight: 600; }
 input { width: 100%; padding: 12px 13px; border: 1px solid #394960; border-radius: 7px; outline: 0; background: #111e30; color: #fff; }
+select { width: 100%; min-height: 42px; border: 1px solid #506078; border-radius: 7px; padding: 8px 10px; background: #111e30; color: #fff; }
 input:focus { border-color: var(--mint); box-shadow: 0 0 0 3px rgba(185,236,207,.12); }
 .primary-button, .approve-button { border: 0; border-radius: 7px; background: var(--mint); color: #142136; font-weight: 700; }
 .primary-button { min-height: 44px; padding: 11px 16px; }
@@ -89,9 +90,10 @@ input:focus { border-color: var(--mint); box-shadow: 0 0 0 3px rgba(185,236,207,
 .secondary-button { border: 1px solid #506078; border-radius: 6px; padding: 8px 12px; background: transparent; color: #e5ebf1; }
 .count { margin: 18px 0 10px; color: var(--muted); font-size: 13px; }
 .player-list { margin-bottom: 17px; border-top: 1px solid rgba(255,255,255,.1); }
-.player-row { min-height: 58px; border-bottom: 1px solid rgba(255,255,255,.1); }
-.player-row > div { justify-content: flex-start; }
+.player-row { min-height: 58px; flex-wrap: wrap; border-bottom: 1px solid rgba(255,255,255,.1); padding: 8px 0; }
+.player-row > div { flex: 1 1 190px; justify-content: flex-start; }
 .player-row strong { font-size: 14px; }
+.player-row .text-button { padding: 7px 0; }
 .status { padding: 4px 8px; border-radius: 20px; background: rgba(255,255,255,.08); color: #d5dce5; font-size: 11px; text-transform: capitalize; }
 .status-approved { background: rgba(185,236,207,.12); color: var(--mint); }
 .approve-button { padding: 7px 12px; font-size: 12px; }

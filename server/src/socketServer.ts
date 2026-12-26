@@ -6,6 +6,7 @@ import { verifyAuthToken } from "./auth.js";
 interface SocketIdentity {
   userId: string;
   role: "player" | "admin";
+  tournamentId?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -49,7 +50,8 @@ export function createSocketServer(
     }
     socket.data.identity = {
       userId: identity.sub,
-      role: identity.role
+      role: identity.role,
+      ...(identity.tournamentId ? { tournamentId: identity.tournamentId } : {})
     } satisfies SocketIdentity;
     next();
   });
@@ -62,9 +64,17 @@ export function createSocketServer(
       void (async () => {
         try {
           const gameId = eventGameId(payload);
-          const firstState = await gameService.getState(gameId, identity.userId);
+          const firstState = await gameService.getState(
+            gameId,
+            identity.userId,
+            identity.tournamentId
+          );
           await socket.join(`game:${gameId}`);
-          const currentState = await gameService.getState(gameId, identity.userId);
+          const currentState = await gameService.getState(
+            gameId,
+            identity.userId,
+            identity.tournamentId
+          );
           socket.emit("game:state", currentState ?? firstState);
         } catch (error) {
           sendError(socket, event, error);
@@ -78,7 +88,8 @@ export function createSocketServer(
           const state = await gameService.setReady(
             eventGameId(payload),
             identity.userId,
-            ready
+            ready,
+            identity.tournamentId
           );
           socket.emit("game:state", state);
         } catch (error) {
@@ -108,7 +119,8 @@ export function createSocketServer(
             identity.userId,
             payload.from,
             payload.to,
-            typeof payload.promotion === "string" ? payload.promotion : null
+            typeof payload.promotion === "string" ? payload.promotion : null,
+            identity.tournamentId
           );
           socket.emit("game:state", state);
         } catch (error) {
@@ -121,7 +133,11 @@ export function createSocketServer(
       const event = "game:resign";
       void (async () => {
         try {
-          await gameService.resign(eventGameId(payload), identity.userId);
+          await gameService.resign(
+            eventGameId(payload),
+            identity.userId,
+            identity.tournamentId
+          );
         } catch (error) {
           sendError(socket, event, error);
         }
@@ -134,7 +150,8 @@ export function createSocketServer(
         try {
           const state = await gameService.offerDraw(
             eventGameId(payload),
-            identity.userId
+            identity.userId,
+            identity.tournamentId
           );
           socket.emit("game:state", state);
         } catch (error) {
@@ -153,7 +170,8 @@ export function createSocketServer(
           const state = await gameService.respondDraw(
             eventGameId(payload),
             identity.userId,
-            payload.accept
+            payload.accept,
+            identity.tournamentId
           );
           socket.emit("game:state", state);
         } catch (error) {

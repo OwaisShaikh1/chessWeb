@@ -3,7 +3,8 @@
 The app uses a single Node service for the API and built React client. Supabase
 is accessed only by the server. It includes player registration and sign-in,
 admin approval, Swiss rounds and standings, scheduling, and server-authoritative
-chess games.
+chess games. One admin account can manage multiple tournaments; player accounts
+are shared across events while approvals and withdrawals belong to one event.
 
 ## Run locally
 
@@ -13,8 +14,9 @@ chess games.
    `0002_start_with_up_to_15_players.sql`, and
    `0003_games_rounds_and_scheduling.sql`, then
    `0004_ready_starts_without_schedule.sql` and
-   `0005_reversible_game_ready.sql`.
-   If your database already has `0001`–`0004`, apply only `0005`.
+   `0005_reversible_game_ready.sql`, `0006_require_15_approved_to_start.sql`,
+   and `0007_multiple_tournaments_and_admin_controls.sql`.
+   If your database already has `0001`–`0005`, apply `0006` and `0007`.
 2. Copy `.env.example` to `.env` and set `SUPABASE_URL` and the server-only
    `SUPABASE_SECRET_KEY` from Supabase's **Connect** panel.
 3. Choose a shared player password and a separate admin password. Generate a
@@ -42,7 +44,10 @@ chess games.
 
    Open `http://localhost:5173`. Players can register from this default URL
    using their name and the shared player password. The admin signs in from the
-   Admin tab using the separate admin password.
+   Admin tab using the separate admin password. Admins can create tournaments,
+   approve and withdraw event members, re-enroll withdrawn players for future
+   rounds, and end tournaments after all published games have results. Deleting
+   a player disables that account globally but preserves its tournament history.
 5. Run the current phase's tests and production build:
 
    ```powershell

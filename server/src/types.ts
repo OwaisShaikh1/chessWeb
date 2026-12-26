@@ -1,18 +1,27 @@
 export type PlayerStatus = "pending" | "approved" | "withdrawn";
+export type TournamentStatus = "registration" | "running" | "complete";
 
 export interface PlayerRecord {
   id: string;
   displayName: string;
   normalizedName: string;
   passwordHash: string;
-  status: PlayerStatus;
   createdAt: string;
+  accountDeleted: boolean;
 }
 
 export interface PublicPlayer {
   id: string;
   displayName: string;
   status: PlayerStatus;
+  createdAt: string;
+  accountDeleted: boolean;
+}
+
+export interface TournamentRecord {
+  id: string;
+  name: string;
+  status: TournamentStatus;
   createdAt: string;
 }
 
@@ -24,14 +33,16 @@ export type StartTournamentResult =
 
 export interface PlayerRepository {
   registerPlayer(
+    tournamentId: string,
     displayName: string,
     normalizedName: string,
     passwordHash: string
-  ): Promise<PlayerRecord>;
+  ): Promise<PublicPlayer>;
   findPlayerByName(normalizedName: string): Promise<PlayerRecord | null>;
-  listPlayers(): Promise<PlayerRecord[]>;
-  approvePlayer(id: string): Promise<PlayerRecord | null>;
-  startTournament(): Promise<StartTournamentResult>;
+  getMembership(
+    tournamentId: string,
+    playerId: string
+  ): Promise<PublicPlayer | null>;
 }
 
 export interface AppConfig {

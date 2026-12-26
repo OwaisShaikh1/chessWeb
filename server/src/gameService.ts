@@ -165,10 +165,15 @@ export class GameService {
     this.ticker = undefined;
   }
 
-  async getState(gameId: string, playerId: string): Promise<GameState> {
+  async getState(
+    gameId: string,
+    playerId: string,
+    tournamentId?: string
+  ): Promise<GameState> {
     const game = await this.persistence.getGame(gameId);
     if (!game) throw new GameActionError("game_not_found");
     this.assertParticipant(game, playerId);
+    this.assertTournament(game, tournamentId);
 
     if (game.status === "active") {
       let active = this.activeGames.get(gameId);
@@ -187,12 +192,14 @@ export class GameService {
   async setReady(
     gameId: string,
     playerId: string,
-    ready: boolean
+    ready: boolean,
+    tournamentId?: string
   ): Promise<GameState> {
     return this.exclusive(gameId, async () => {
       const previous = await this.persistence.getGame(gameId);
       if (!previous) throw new GameActionError("game_not_found");
       this.assertParticipant(previous, playerId);
+      this.assertTournament(previous, tournamentId);
       const updated = await this.persistence.setReady(gameId, playerId, ready);
       if (!updated) throw new GameActionError("ready_change_unavailable");
       const game = { ...updated, roundNumber: previous.roundNumber };
@@ -219,10 +226,11 @@ export class GameService {
     playerId: string,
     from: string,
     to: string,
-    promotion: string | null
+    promotion: string | null,
+    tournamentId?: string
   ): Promise<GameState> {
     return this.exclusive(gameId, async () => {
-      const active = await this.loadActive(gameId, playerId);
+      const active = await this.loadActive(gameId, playerId, tournamentId);
       const game = active.game;
       if (game.status !== "active" || !game.turnStartedAt) {
         throw new GameActionError("game_not_active");
@@ -300,9 +308,13 @@ export class GameService {
     });
   }
 
-  async resign(gameId: string, playerId: string): Promise<void> {
+  async resign(
+    gameId: string,
+    playerId: string,
+    tournamentId?: string
+  ): Promise<void> {
     await this.exclusive(gameId, async () => {
-      const active = await this.loadActive(gameId, playerId);
+      const active = await this.loadActive(gameId, playerId, tournamentId);
       if (active.game.status !== "active") {
         throw new GameActionError("game_not_active");
       }
@@ -324,9 +336,13 @@ export class GameService {
     });
   }
 
-  async offerDraw(gameId: string, playerId: string): Promise<GameState> {
+  async offerDraw(
+    gameId: string,
+    playerId: string,
+    tournamentId?: string
+  ): Promise<GameState> {
     return this.exclusive(gameId, async () => {
-      const active = await this.loadActive(gameId, playerId);
+      const active = await this.loadActive(gameId, playerId, tournamentId);
       if (active.game.status !== "active") {
         throw new GameActionError("game_not_active");
       }
@@ -345,10 +361,11 @@ export class GameService {
   async respondDraw(
     gameId: string,
     playerId: string,
-    accept: boolean
+    accept: boolean,
+    tournamentId?: string
   ): Promise<GameState> {
     return this.exclusive(gameId, async () => {
-      const active = await this.loadActive(gameId, playerId);
+      const active = await this.loadActive(gameId, playerId, tournamentId);
       if (active.game.status !== "active") {
         throw new GameActionError("game_not_active");
       }
@@ -385,13 +402,15 @@ export class GameService {
 
   private async loadActive(
     gameId: string,
-    playerId: string
+    playerId: string,
+    tournamentId?: string
   ): Promise<ActiveGame> {
     let active = this.activeGames.get(gameId);
     if (!active) {
       const game = await this.persistence.getGame(gameId);
       if (!game) throw new GameActionError("game_not_found");
       this.assertParticipant(game, playerId);
+      this.assertTournament(game, tournamentId);
       if (game.status !== "active") throw new GameActionError("game_not_active");
       active = {
         game,
@@ -400,6 +419,7 @@ export class GameService {
       this.activeGames.set(gameId, active);
     }
     this.assertParticipant(active.game, playerId);
+    this.assertTournament(active.game, tournamentId);
     return active;
   }
 
@@ -566,6 +586,15 @@ export class GameService {
       (game.whitePlayerId !== playerId && game.blackPlayerId !== playerId)
     ) {
       throw new GameActionError("not_a_game_participant");
+    }
+  }
+
+  private assertTournament(
+    game: TournamentGame,
+    tournamentId: string | undefined
+  ): void {
+    if (tournamentId && game.tournamentId !== tournamentId) {
+      throw new GameActionError("game_not_in_tournament");
     }
   }
 

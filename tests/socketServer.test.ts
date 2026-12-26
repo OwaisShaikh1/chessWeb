@@ -15,8 +15,10 @@ import type {
 const secret = "socket-test-secret-with-enough-randomness";
 const initialFen =
   "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+const tournamentId = "00000000-0000-4000-8000-000000000001";
 const game: TournamentGame = {
   id: "game-1",
+  tournamentId,
   roundId: "round-1",
   roundNumber: 1,
   whitePlayerId: "white-player",
@@ -76,8 +78,15 @@ class SocketGamePersistence {
   }
 }
 
-function authToken(subject: string): string {
-  return jwt.sign({ role: "player" }, secret, { subject, expiresIn: "1h" });
+function authToken(
+  subject: string,
+  eventId = tournamentId
+): string {
+  return jwt.sign(
+    { role: "player", tournamentId: eventId },
+    secret,
+    { subject, expiresIn: "1h" }
+  );
 }
 
 function waitFor<T>(socket: Socket, event: string): Promise<T> {
@@ -177,5 +186,22 @@ describe("authenticated game sockets", () => {
       gameId: game.id,
       fen: initialFen
     });
+  });
+
+  it("does not allow a player token from another tournament to access a game", async () => {
+    const url = await startServer();
+    const player = createClient(url, {
+      auth: {
+        token: authToken("white-player", "00000000-0000-4000-8000-000000000002")
+      },
+      transports: ["websocket"],
+      reconnection: false
+    });
+    clients.push(player);
+    await waitFor(player, "connect");
+    player.emit("game:join", { gameId: game.id });
+    await expect(
+      waitFor<{ code: string }>(player, "game:error")
+    ).resolves.toMatchObject({ code: "game_not_in_tournament" });
   });
 });

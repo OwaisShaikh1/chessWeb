@@ -5,11 +5,16 @@ import {
   AdminDashboard,
   PlayerDashboard,
   type Player,
-  type RoundGame
+  type RoundGame,
+  type Tournament
 } from "./TournamentViews";
 
 interface PlayerListResponse {
   players: Player[];
+}
+
+interface TournamentListResponse {
+  tournaments: Tournament[];
 }
 
 type Mode = "join" | "player" | "admin";
@@ -24,18 +29,29 @@ function readableError(error: unknown): string {
       "The server returned an invalid response. Check the server terminal.",
     empty_server_response:
       "The server returned an empty response. Check the server terminal.",
-    name_taken_or_registration_closed:
-      "That name is already registered, or registration has closed.",
+    already_registered_for_tournament:
+      "This account is already registered for that tournament.",
+    player_account_deleted:
+      "This account has been disabled. Contact the administrator.",
+    not_registered_for_tournament:
+      "This account is not registered for that tournament.",
+    registration_closed:
+      "Registration is closed because this tournament has already started.",
     invalid_registration: "Use a name up to 32 characters and a password of 8–72 bytes.",
     invalid_credentials: "The name or password is incorrect.",
     server_error_500:
       "The server failed while handling the request. Check the server terminal.",
     player_not_approved: "Your account is waiting for admin approval.",
-    at_least_7_approved_players_required:
-      "At least 7 players must be approved to play 7 rounds without repeat opponents or a second bye.",
+    exactly_15_approved_players_required:
+      "Exactly 15 players must be approved before the tournament can start.",
     maximum_15_approved_players:
       "The tournament can have no more than 15 approved players.",
     tournament_already_started: "The tournament has already started.",
+    tournament_name_already_exists: "A tournament with that name already exists.",
+    tournament_has_unresolved_games_or_is_already_complete:
+      "Record every published game before ending the tournament.",
+    player_cannot_be_reenrolled:
+      "This player cannot be re-enrolled in this tournament.",
     player_not_pending_or_registration_closed:
       "This player is no longer awaiting approval or registration has closed."
   };
@@ -56,23 +72,63 @@ export function App() {
   const [playerName, setPlayerName] = useState(
     () => sessionStorage.getItem("chessPlayerName") ?? ""
   );
+  const [selectedTournamentId, setSelectedTournamentId] = useState(
+    () => sessionStorage.getItem("chessTournamentId") ?? ""
+  );
   const [role, setRole] = useState(
     () => sessionStorage.getItem("chessRole") ?? ""
   );
   const [players, setPlayers] = useState<Player[]>([]);
+  const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [openGame, setOpenGame] = useState<RoundGame | null>(null);
 
   useEffect(() => {
-    if (role === "admin" && token) {
-      void loadPlayers(token);
-    }
-  }, [role, token]);
+    void loadTournaments();
+  }, []);
 
-  async function loadPlayers(adminToken: string) {
+  useEffect(() => {
+    if (role === "admin" && token && selectedTournamentId) {
+      void loadPlayers(token, selectedTournamentId);
+    }
+  }, [role, token, selectedTournamentId]);
+
+  useEffect(() => {
+    if (
+      mode === "join" &&
+      !tournaments.some(
+        (tournament) =>
+          tournament.id === selectedTournamentId &&
+          tournament.status === "registration"
+      )
+    ) {
+      setSelectedTournamentId(
+        tournaments.find((tournament) => tournament.status === "registration")
+          ?.id ?? ""
+      );
+    }
+  }, [mode, selectedTournamentId, tournaments]);
+
+  async function loadTournaments() {
     try {
-      const result = await request<PlayerListResponse>("/api/admin/players", {
-        token: adminToken
-      });
+      const result = await request<TournamentListResponse>("/api/tournaments");
+      setTournaments(result.tournaments);
+      setSelectedTournamentId((current) =>
+        result.tournaments.some((tournament) => tournament.id === current)
+          ? current
+          : (result.tournaments.find((tournament) => tournament.status === "registration") ??
+              result.tournaments[0])?.id ?? ""
+      );
+    } catch (error) {
+      setMessage(readableError(error));
+    }
+  }
+
+  async function loadPlayers(adminToken: string, tournamentId: string) {
+    try {
+      const result = await request<PlayerListResponse>(
+        `/api/admin/tournaments/${tournamentId}/players`,
+        { token: adminToken }
+      );
       setPlayers(result.players);
       setMessage("");
     } catch (error) {
@@ -87,15 +143,23 @@ export function App() {
       if (mode === "join") {
         const result = await request<{ message: string }>("/api/auth/register", {
           method: "POST",
-          body: { name, password }
+          body: { name, password, tournamentId: selectedTournamentId }
         });
         setMessage(result.message);
       } else if (mode === "player") {
         const result = await request<{ token: string; player: Player }>(
           "/api/auth/login",
-          { method: "POST", body: { name, password } }
+          {
+            method: "POST",
+            body: { name, password, tournamentId: selectedTournamentId }
+          }
         );
-        storeSession(result.token, "player", result.player);
+        storeSession(
+          result.token,
+          "player",
+          result.player,
+          selectedTournamentId
+        );
         setMessage(`Welcome, ${result.player.displayName}.`);
       } else {
         const result = await request<{ token: string }>("/api/admin/login", {
@@ -110,12 +174,21 @@ export function App() {
     }
   }
 
-  function storeSession(value: string, newRole: string, player?: Player) {
+  function storeSession(
+    value: string,
+    newRole: string,
+    player?: Player,
+    tournamentId?: string
+  ) {
     sessionStorage.setItem("chessToken", value);
     sessionStorage.setItem("chessRole", newRole);
     if (player) {
       sessionStorage.setItem("chessPlayerId", player.id);
       sessionStorage.setItem("chessPlayerName", player.displayName);
+      if (tournamentId) {
+        sessionStorage.setItem("chessTournamentId", tournamentId);
+        setSelectedTournamentId(tournamentId);
+      }
       setPlayerId(player.id);
       setPlayerName(player.displayName);
     }
@@ -128,6 +201,7 @@ export function App() {
     sessionStorage.removeItem("chessRole");
     sessionStorage.removeItem("chessPlayerId");
     sessionStorage.removeItem("chessPlayerName");
+    sessionStorage.removeItem("chessTournamentId");
     setToken("");
     setRole("");
     setPlayerId("");
@@ -136,6 +210,29 @@ export function App() {
     setOpenGame(null);
     setMessage("Signed out.");
   }
+
+  function changeMode(nextMode: Mode) {
+    setMode(nextMode);
+    setMessage("");
+    if (
+      nextMode === "join" &&
+      !tournaments.some(
+        (tournament) =>
+          tournament.id === selectedTournamentId &&
+          tournament.status === "registration"
+      )
+    ) {
+      setSelectedTournamentId(
+        tournaments.find((tournament) => tournament.status === "registration")
+          ?.id ?? ""
+      );
+    }
+  }
+
+  const availableTournaments =
+    mode === "join"
+      ? tournaments.filter((tournament) => tournament.status === "registration")
+      : tournaments;
 
   return (
     <main className="page">
@@ -172,9 +269,9 @@ export function App() {
           </div>
         ) : (
           <div className="tabs" role="tablist" aria-label="Account options">
-            <button className={mode === "join" ? "active" : ""} onClick={() => { setMode("join"); setMessage(""); }}>Join</button>
-            <button className={mode === "player" ? "active" : ""} onClick={() => { setMode("player"); setMessage(""); }}>Player sign in</button>
-            <button className={mode === "admin" ? "active" : ""} onClick={() => { setMode("admin"); setMessage(""); }}>Admin</button>
+            <button className={mode === "join" ? "active" : ""} onClick={() => changeMode("join")}>Join</button>
+            <button className={mode === "player" ? "active" : ""} onClick={() => changeMode("player")}>Player sign in</button>
+            <button className={mode === "admin" ? "active" : ""} onClick={() => changeMode("admin")}>Admin</button>
           </div>
         )}
 
@@ -182,7 +279,15 @@ export function App() {
           <AdminDashboard
             token={token}
             players={players}
-            onRefreshPlayers={() => loadPlayers(token)}
+            tournaments={tournaments}
+            selectedTournamentId={selectedTournamentId}
+            onSelectTournament={setSelectedTournamentId}
+            onTournamentCreated={async (tournament) => {
+              setTournaments((current) => [tournament, ...current]);
+              setSelectedTournamentId(tournament.id);
+            }}
+            onRefreshTournaments={loadTournaments}
+            onRefreshPlayers={() => loadPlayers(token, selectedTournamentId)}
           />
         ) : role === "player" && playerId ? (
           openGame ? (
@@ -197,6 +302,7 @@ export function App() {
           ) : (
             <PlayerDashboard
               token={token}
+              tournamentId={selectedTournamentId}
               playerId={playerId}
               playerName={playerName}
               onOpenGame={setOpenGame}
@@ -210,6 +316,22 @@ export function App() {
             <h2>
               {mode === "join" ? "Join the championship" : mode === "admin" ? "Admin sign in" : "Player sign in"}
             </h2>
+            {mode !== "admin" && (
+              <label>
+                Tournament
+                <select
+                  value={selectedTournamentId}
+                  onChange={(event) => setSelectedTournamentId(event.target.value)}
+                  required
+                >
+                  {availableTournaments.map((tournament) => (
+                      <option key={tournament.id} value={tournament.id}>
+                        {tournament.name} · {tournament.status}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            )}
             {mode !== "admin" && (
               <label>
                 Player name
@@ -233,7 +355,11 @@ export function App() {
                 required
               />
             </label>
-            <button className="primary-button full-width" type="submit">
+            <button
+              className="primary-button full-width"
+              type="submit"
+              disabled={mode !== "admin" && (!selectedTournamentId || availableTournaments.length === 0)}
+            >
               {mode === "join" ? "Request to join" : "Sign in"}
             </button>
             {mode === "join" && (

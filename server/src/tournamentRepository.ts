@@ -8,11 +8,26 @@ import type {
   TournamentGame,
   TournamentPlayer
 } from "./tournamentTypes.js";
+import type {
+  StartTournamentResult,
+  TournamentRecord
+} from "./types.js";
 
-interface DatabasePlayer {
+interface DatabaseTournament {
   id: string;
-  display_name: string;
+  name: string;
+  status: TournamentRecord["status"];
+  created_at: string;
+}
+
+interface DatabaseTournamentMember {
+  player_id: string;
   status: TournamentPlayer["status"];
+  created_at: string;
+  players: {
+    display_name: string;
+    deleted_at: string | null;
+  };
 }
 
 export interface TournamentRound {
@@ -24,6 +39,7 @@ export interface TournamentRound {
 
 interface DatabaseGame {
   id: string;
+  tournament_id: string;
   round_id: string;
   white_player_id: string;
   black_player_id: string | null;
@@ -67,9 +83,26 @@ interface DatabaseScheduleProposal {
 }
 
 export interface TournamentStore {
-  listPlayers(): Promise<TournamentPlayer[]>;
-  listRounds(): Promise<TournamentRound[]>;
-  listGames(): Promise<TournamentGame[]>;
+  listTournaments(): Promise<TournamentRecord[]>;
+  createTournament(name: string): Promise<TournamentRecord>;
+  listPlayers(tournamentId: string): Promise<TournamentPlayer[]>;
+  approvePlayer(
+    tournamentId: string,
+    playerId: string
+  ): Promise<TournamentPlayer | null>;
+  startTournament(tournamentId: string): Promise<StartTournamentResult>;
+  endTournament(tournamentId: string): Promise<boolean>;
+  deletePlayer(playerId: string): Promise<boolean>;
+  withdrawPlayer(
+    tournamentId: string,
+    playerId: string
+  ): Promise<TournamentPlayer | null>;
+  reenrollPlayer(
+    tournamentId: string,
+    playerId: string
+  ): Promise<TournamentPlayer | null>;
+  listRounds(tournamentId: string): Promise<TournamentRound[]>;
+  listGames(tournamentId: string): Promise<TournamentGame[]>;
   getGame(gameId: string): Promise<TournamentGame | null>;
   listMoves(gameId: string): Promise<GameMoveRecord[]>;
   listActiveGames(): Promise<TournamentGame[]>;
@@ -77,6 +110,7 @@ export interface TournamentStore {
     games: TournamentGame[]
   ): Promise<Map<string, GameMoveRecord[]>>;
   publishRound(
+    tournamentId: string,
     roundNumber: number,
     pairs: ProposedPairing[],
     byes: string[]
@@ -137,7 +171,6 @@ export interface TournamentStore {
     gameId: string,
     result: Extract<GameResult, "white_win" | "black_win" | "double_forfeit">
   ): Promise<boolean>;
-  withdrawPlayer(playerId: string): Promise<TournamentPlayer | null>;
 }
 
 function unwrapRow<T>(data: unknown): T | null {
@@ -150,6 +183,7 @@ function unwrapRow<T>(data: unknown): T | null {
 function mapGame(row: DatabaseGame, roundNumber = 0): TournamentGame {
   return {
     id: row.id,
+    tournamentId: row.tournament_id,
     roundId: row.round_id,
     roundNumber,
     whitePlayerId: row.white_player_id,
@@ -201,32 +235,125 @@ function mapProposal(row: DatabaseScheduleProposal): ScheduleProposal {
 export class SupabaseTournamentRepository implements TournamentStore {
   constructor(private readonly client: SupabaseClient) {}
 
-  async listPlayers(): Promise<TournamentPlayer[]> {
+  private mapMember(row: DatabaseTournamentMember): TournamentPlayer {
+    return {
+      id: row.player_id,
+      displayName: row.players.display_name,
+      status: row.status,
+      createdAt: row.created_at,
+      accountDeleted: row.players.deleted_at !== null
+    };
+  }
+
+  async listTournaments(): Promise<TournamentRecord[]> {
     const { data, error } = await this.client
-      .from("players")
-      .select("id, display_name, status")
-      .order("created_at", { ascending: true });
+      .from("tournaments")
+      .select("id, name, status, created_at")
+      .order("created_at", { ascending: false });
     if (error) throw error;
-    return ((data ?? []) as DatabasePlayer[]).map((row) => ({
+    return ((data ?? []) as DatabaseTournament[]).map((row) => ({
       id: row.id,
-      displayName: row.display_name,
-      status: row.status
+      name: row.name,
+      status: row.status,
+      createdAt: row.created_at
     }));
   }
 
-  async listRounds(): Promise<TournamentRound[]> {
+  async createTournament(name: string): Promise<TournamentRecord> {
+    const { data, error } = await this.client
+      .from("tournaments")
+      .insert({ name })
+      .select("id, name, status, created_at")
+      .single();
+    if (error) throw error;
+    const row = data as DatabaseTournament;
+    return {
+      id: row.id,
+      name: row.name,
+      status: row.status,
+      createdAt: row.created_at
+    };
+  }
+
+  async listPlayers(tournamentId: string): Promise<TournamentPlayer[]> {
+    const { data, error } = await this.client
+      .from("tournament_players")
+      .select("player_id, status, created_at, players!inner(display_name, deleted_at)")
+      .eq("tournament_id", tournamentId)
+      .order("created_at", { ascending: true });
+    if (error) throw error;
+    return ((data ?? []) as unknown as DatabaseTournamentMember[]).map((row) =>
+      this.mapMember(row)
+    );
+  }
+
+  async approvePlayer(
+    tournamentId: string,
+    playerId: string
+  ): Promise<TournamentPlayer | null> {
+    const { data, error } = await this.client.rpc("approve_tournament_player", {
+      p_tournament_id: tournamentId,
+      p_player_id: playerId
+    });
+    if (error) throw error;
+    if (data !== true) return null;
+    return (
+      (await this.listPlayers(tournamentId)).find(
+        (player) => player.id === playerId
+      ) ?? null
+    );
+  }
+
+  async startTournament(tournamentId: string): Promise<StartTournamentResult> {
+    const { data, error } = await this.client.rpc("start_tournament_for_event", {
+      p_tournament_id: tournamentId
+    });
+    if (error) throw error;
+    if (
+      data !== "started" &&
+      data !== "not_enough_approved" &&
+      data !== "max_players_exceeded" &&
+      data !== "already_started"
+    ) {
+      throw new Error("Unexpected start_tournament_for_event response");
+    }
+    return data;
+  }
+
+  async endTournament(tournamentId: string): Promise<boolean> {
+    const { data, error } = await this.client.rpc("end_tournament", {
+      p_tournament_id: tournamentId
+    });
+    if (error) throw error;
+    return data === true;
+  }
+
+  async deletePlayer(playerId: string): Promise<boolean> {
+    const { data, error } = await this.client.rpc("disable_player_account", {
+      p_player_id: playerId
+    });
+    if (error) throw error;
+    return data === true;
+  }
+
+  async listRounds(tournamentId: string): Promise<TournamentRound[]> {
     const { data, error } = await this.client
       .from("rounds")
       .select("id, round_number, status, published_at")
+      .eq("tournament_id", tournamentId)
       .order("round_number", { ascending: true });
     if (error) throw error;
     return (data ?? []) as TournamentRound[];
   }
 
-  async listGames(): Promise<TournamentGame[]> {
+  async listGames(tournamentId: string): Promise<TournamentGame[]> {
     const [rounds, gameRows] = await Promise.all([
-      this.listRounds(),
-      this.client.from("games").select("*").order("created_at", { ascending: true })
+      this.listRounds(tournamentId),
+      this.client
+        .from("games")
+        .select("*")
+        .eq("tournament_id", tournamentId)
+        .order("created_at", { ascending: true })
     ]);
     if (gameRows.error) throw gameRows.error;
     const roundNumbers = new Map(rounds.map((round) => [round.id, round.round_number]));
@@ -292,11 +419,13 @@ export class SupabaseTournamentRepository implements TournamentStore {
   }
 
   async publishRound(
+    tournamentId: string,
     roundNumber: number,
     pairs: ProposedPairing[],
     byes: string[]
   ): Promise<string> {
-    const { data, error } = await this.client.rpc("publish_round", {
+    const { data, error } = await this.client.rpc("publish_tournament_round", {
+      p_tournament_id: tournamentId,
       p_round_number: roundNumber,
       p_pairs: pairs,
       p_byes: byes
@@ -479,14 +608,37 @@ export class SupabaseTournamentRepository implements TournamentStore {
     return data === true;
   }
 
-  async withdrawPlayer(playerId: string): Promise<TournamentPlayer | null> {
-    const { data, error } = await this.client.rpc("withdraw_player", {
+  async withdrawPlayer(
+    tournamentId: string,
+    playerId: string
+  ): Promise<TournamentPlayer | null> {
+    const { data, error } = await this.client.rpc("withdraw_tournament_player", {
+      p_tournament_id: tournamentId,
       p_player_id: playerId
     });
     if (error) throw error;
-    const row = unwrapRow<DatabasePlayer>(data);
-    return row
-      ? { id: row.id, displayName: row.display_name, status: row.status }
-      : null;
+    if (data !== true) return null;
+    return (
+      (await this.listPlayers(tournamentId)).find(
+        (player) => player.id === playerId
+      ) ?? null
+    );
+  }
+
+  async reenrollPlayer(
+    tournamentId: string,
+    playerId: string
+  ): Promise<TournamentPlayer | null> {
+    const { data, error } = await this.client.rpc("reenroll_tournament_player", {
+      p_tournament_id: tournamentId,
+      p_player_id: playerId
+    });
+    if (error) throw error;
+    if (data !== true) return null;
+    return (
+      (await this.listPlayers(tournamentId)).find(
+        (player) => player.id === playerId
+      ) ?? null
+    );
   }
 }

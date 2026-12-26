@@ -20,6 +20,7 @@ function makeGame(
 ): TournamentGame {
   return {
     id,
+    tournamentId: "00000000-0000-4000-8000-000000000001",
     roundId: `round-${roundNumber}`,
     roundNumber,
     whitePlayerId,
@@ -46,7 +47,9 @@ function makePlayers(count: number): TournamentPlayer[] {
   return Array.from({ length: count }, (_, index) => ({
     id: `p${index + 1}`,
     displayName: `Player ${index + 1}`,
-    status: "approved"
+    status: "approved",
+    createdAt: new Date(0).toISOString(),
+    accountDeleted: false
   }));
 }
 

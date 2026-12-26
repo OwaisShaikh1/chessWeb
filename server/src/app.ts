@@ -14,7 +14,6 @@ import type { TournamentStore } from "./tournamentRepository.js";
 import type { GameResult } from "./tournamentTypes.js";
 import type {
   AppConfig,
-  PlayerRecord,
   PlayerRepository,
   PublicPlayer
 } from "./types.js";
@@ -64,28 +63,49 @@ function routeUuid(request: Request, key: string): string | null {
     : null;
 }
 
-function publicPlayer(player: PlayerRecord): PublicPlayer {
+function playerTournamentId(request: Request): string | null {
+  return request.auth?.role === "player"
+    ? request.auth.tournamentId ?? null
+    : null;
+}
+
+function publicPlayer(player: PublicPlayer): PublicPlayer {
   return {
     id: player.id,
     displayName: player.displayName,
     status: player.status,
-    createdAt: player.createdAt
+    createdAt: player.createdAt,
+    accountDeleted: player.accountDeleted
   };
 }
 
 function issueToken(
   subject: string,
   role: AuthClaims["role"],
-  secret: string
+  secret: string,
+  tournamentId?: string
 ): string {
-  return jwt.sign({ role }, secret, { subject, expiresIn: "12h" });
+  return jwt.sign(
+    { role, ...(tournamentId ? { tournamentId } : {}) },
+    secret,
+    { subject, expiresIn: "12h" }
+  );
 }
 
-function isDatabaseConflict(error: unknown): boolean {
+function isRegistrationClosed(error: unknown): boolean {
+  return isRecord(error) && error.message === "registration_closed";
+}
+
+function isDuplicateTournamentRegistration(error: unknown): boolean {
   return (
     isRecord(error) &&
-    (error.code === "23505" || error.message === "registration_closed")
+    (error.message === "already_registered_for_tournament" ||
+      error.code === "23505")
   );
+}
+
+function isDeletedPlayerAccount(error: unknown): boolean {
+  return isRecord(error) && error.message === "player_account_deleted";
 }
 
 function asyncRoute(
@@ -131,6 +151,10 @@ export function createApp({
       const body = request.body as unknown;
       if (
         !isRecord(body) ||
+        typeof body.tournamentId !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+          body.tournamentId
+        ) ||
         typeof body.name !== "string" ||
         typeof body.password !== "string"
       ) {
@@ -156,6 +180,7 @@ export function createApp({
 
       try {
         const player = await repository.registerPlayer(
+          body.tournamentId,
           displayName,
           normalizedName,
           config.playerPasswordHash
@@ -165,8 +190,16 @@ export function createApp({
           message: "Registration submitted for admin approval."
         });
       } catch (error) {
-        if (isDatabaseConflict(error)) {
-          response.status(409).json({ error: "name_taken_or_registration_closed" });
+        if (isDuplicateTournamentRegistration(error)) {
+          response.status(409).json({ error: "already_registered_for_tournament" });
+          return;
+        }
+        if (isRegistrationClosed(error)) {
+          response.status(409).json({ error: "registration_closed" });
+          return;
+        }
+        if (isDeletedPlayerAccount(error)) {
+          response.status(409).json({ error: "player_account_deleted" });
           return;
         }
         throw error;
@@ -181,6 +214,10 @@ export function createApp({
       const body = request.body as unknown;
       if (
         !isRecord(body) ||
+        typeof body.tournamentId !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+          body.tournamentId
+        ) ||
         typeof body.name !== "string" ||
         typeof body.password !== "string"
       ) {
@@ -196,14 +233,31 @@ export function createApp({
         response.status(401).json({ error: "invalid_credentials" });
         return;
       }
-      if (player.status !== "approved") {
+      if (player.accountDeleted) {
+        response.status(403).json({ error: "player_account_deleted" });
+        return;
+      }
+      const membership = await repository.getMembership(
+        body.tournamentId,
+        player.id
+      );
+      if (!membership) {
+        response.status(403).json({ error: "not_registered_for_tournament" });
+        return;
+      }
+      if (membership.status !== "approved") {
         response.status(403).json({ error: "player_not_approved" });
         return;
       }
 
       response.json({
-        token: issueToken(player.id, "player", config.jwtSecret),
-        player: publicPlayer(player)
+        token: issueToken(
+          player.id,
+          "player",
+          config.jwtSecret,
+          body.tournamentId
+        ),
+        player: publicPlayer(membership)
       });
     })
   );
@@ -228,70 +282,168 @@ export function createApp({
     })
   );
 
-  app.get(
-    "/api/admin/players",
-    authenticate(config.jwtSecret, "admin"),
-    asyncRoute(async (_request, response) => {
-      const players = await repository.listPlayers();
-      response.json({ players: players.map(publicPlayer) });
-    })
-  );
+  if (tournamentRepository) {
+    app.get(
+      "/api/tournaments",
+      asyncRoute(async (_request, response) => {
+        response.json({ tournaments: await tournamentRepository.listTournaments() });
+      })
+    );
 
-  app.post(
-    "/api/admin/players/:id/approve",
-    authenticate(config.jwtSecret, "admin"),
-    asyncRoute(async (request, response) => {
-      if (
-        typeof request.params.id !== "string" ||
-        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-          request.params.id
-        )
-      ) {
-        response.status(400).json({ error: "invalid_player_id" });
-        return;
-      }
-      const player = await repository.approvePlayer(request.params.id);
-      if (!player) {
-        response.status(409).json({ error: "player_not_pending_or_registration_closed" });
-        return;
-      }
-      response.json({ player: publicPlayer(player) });
-    })
-  );
+    app.post(
+      "/api/admin/tournaments",
+      authenticate(config.jwtSecret, "admin"),
+      asyncRoute(async (request, response) => {
+        const body = request.body as unknown;
+        const name =
+          isRecord(body) && typeof body.name === "string"
+            ? body.name.trim().replace(/\s+/g, " ")
+            : "";
+        if (!name || name.length > 64) {
+          response.status(400).json({ error: "invalid_tournament_name" });
+          return;
+        }
+        try {
+          const tournament = await tournamentRepository.createTournament(name);
+          response.status(201).json({ tournament });
+        } catch (error) {
+          if (isRecord(error) && error.code === "23505") {
+            response.status(409).json({ error: "tournament_name_already_exists" });
+            return;
+          }
+          throw error;
+        }
+      })
+    );
 
-  app.post(
-    "/api/admin/tournament/start",
-    authenticate(config.jwtSecret, "admin"),
-    asyncRoute(async (_request, response) => {
-      const result = await repository.startTournament();
-      if (result === "not_enough_approved") {
-        response.status(409).json({
-          error: "at_least_7_approved_players_required"
+    app.get(
+      "/api/admin/tournaments/:tournamentId/players",
+      authenticate(config.jwtSecret, "admin"),
+      asyncRoute(async (request, response) => {
+        const tournamentId = routeUuid(request, "tournamentId");
+        if (!tournamentId) {
+          response.status(400).json({ error: "invalid_tournament_id" });
+          return;
+        }
+        response.json({
+          players: (await tournamentRepository.listPlayers(tournamentId)).map(
+            publicPlayer
+          )
         });
-        return;
-      }
-      if (result === "max_players_exceeded") {
-        response.status(409).json({
-          error: "maximum_15_approved_players"
-        });
-        return;
-      }
-      if (result === "already_started") {
-        response.status(409).json({ error: "tournament_already_started" });
-        return;
-      }
-      broadcastTournament({ type: "tournament_started" });
-      response.json({ status: "running" });
-    })
-  );
+      })
+    );
+
+    app.post(
+      "/api/admin/tournaments/:tournamentId/players/:playerId/approve",
+      authenticate(config.jwtSecret, "admin"),
+      asyncRoute(async (request, response) => {
+        const tournamentId = routeUuid(request, "tournamentId");
+        const playerId = routeUuid(request, "playerId");
+        if (!tournamentId || !playerId) {
+          response.status(400).json({ error: "invalid_player_or_tournament_id" });
+          return;
+        }
+        const player = await tournamentRepository.approvePlayer(
+          tournamentId,
+          playerId
+        );
+        if (!player) {
+          response.status(409).json({
+            error: "player_not_pending_or_registration_closed"
+          });
+          return;
+        }
+        response.json({ player: publicPlayer(player) });
+      })
+    );
+
+    app.post(
+      "/api/admin/tournaments/:tournamentId/start",
+      authenticate(config.jwtSecret, "admin"),
+      asyncRoute(async (request, response) => {
+        const tournamentId = routeUuid(request, "tournamentId");
+        if (!tournamentId) {
+          response.status(400).json({ error: "invalid_tournament_id" });
+          return;
+        }
+        const players = await tournamentRepository.listPlayers(tournamentId);
+        if (players.filter((player) => player.status === "approved").length !== 15) {
+          response.status(409).json({
+            error: "exactly_15_approved_players_required"
+          });
+          return;
+        }
+        const result = await tournamentRepository.startTournament(tournamentId);
+        if (result === "not_enough_approved") {
+          response.status(409).json({
+            error: "exactly_15_approved_players_required"
+          });
+          return;
+        }
+        if (result === "max_players_exceeded") {
+          response.status(409).json({ error: "maximum_15_approved_players" });
+          return;
+        }
+        if (result === "already_started") {
+          response.status(409).json({ error: "tournament_already_started" });
+          return;
+        }
+        broadcastTournament({ type: "tournament_started", tournamentId });
+        response.json({ status: "running" });
+      })
+    );
+
+    app.post(
+      "/api/admin/tournaments/:tournamentId/end",
+      authenticate(config.jwtSecret, "admin"),
+      asyncRoute(async (request, response) => {
+        const tournamentId = routeUuid(request, "tournamentId");
+        if (!tournamentId) {
+          response.status(400).json({ error: "invalid_tournament_id" });
+          return;
+        }
+        if (!(await tournamentRepository.endTournament(tournamentId))) {
+          response.status(409).json({
+            error: "tournament_has_unresolved_games_or_is_already_complete"
+          });
+          return;
+        }
+        broadcastTournament({ type: "tournament_ended", tournamentId });
+        response.json({ status: "complete" });
+      })
+    );
+
+    app.post(
+      "/api/admin/players/:playerId/delete",
+      authenticate(config.jwtSecret, "admin"),
+      asyncRoute(async (request, response) => {
+        const playerId = routeUuid(request, "playerId");
+        if (!playerId) {
+          response.status(400).json({ error: "invalid_player_id" });
+          return;
+        }
+        if (!(await tournamentRepository.deletePlayer(playerId))) {
+          response.status(404).json({ error: "player_account_not_found" });
+          return;
+        }
+        broadcastTournament({ type: "player_account_deleted", playerId });
+        response.json({ status: "deleted" });
+      })
+    );
+  }
 
   if (tournamentRepository && gameService) {
     app.get(
-      "/api/tournament/standings",
-      asyncRoute(async (_request, response) => {
+      "/api/tournaments/:tournamentId/standings",
+      asyncRoute(async (request, response) => {
+        const tournamentId = routeUuid(request, "tournamentId");
+        if (!tournamentId) {
+          response.status(400).json({ error: "invalid_tournament_id" });
+          return;
+        }
         const [players, games] = await Promise.all([
-          tournamentRepository.listPlayers(),
-          tournamentRepository.listGames()
+          tournamentRepository.listPlayers(tournamentId),
+          tournamentRepository.listGames(tournamentId)
         ]);
         const standings = calculateStandings(
           players.filter(
@@ -304,12 +456,17 @@ export function createApp({
     );
 
     app.get(
-      "/api/tournament/rounds",
-      asyncRoute(async (_request, response) => {
+      "/api/tournaments/:tournamentId/rounds",
+      asyncRoute(async (request, response) => {
+        const tournamentId = routeUuid(request, "tournamentId");
+        if (!tournamentId) {
+          response.status(400).json({ error: "invalid_tournament_id" });
+          return;
+        }
         const [rounds, games, players] = await Promise.all([
-          tournamentRepository.listRounds(),
-          tournamentRepository.listGames(),
-          tournamentRepository.listPlayers()
+          tournamentRepository.listRounds(tournamentId),
+          tournamentRepository.listGames(tournamentId),
+          tournamentRepository.listPlayers(tournamentId)
         ]);
         const playerNames = new Map(
           players.map((player) => [player.id, player.displayName])
@@ -340,13 +497,18 @@ export function createApp({
     );
 
     app.post(
-      "/api/admin/rounds/publish",
+      "/api/admin/tournaments/:tournamentId/rounds/publish",
       authenticate(config.jwtSecret, "admin"),
-      asyncRoute(async (_request, response) => {
+      asyncRoute(async (request, response) => {
+        const tournamentId = routeUuid(request, "tournamentId");
+        if (!tournamentId) {
+          response.status(400).json({ error: "invalid_tournament_id" });
+          return;
+        }
         const [players, games, rounds] = await Promise.all([
-          tournamentRepository.listPlayers(),
-          tournamentRepository.listGames(),
-          tournamentRepository.listRounds()
+          tournamentRepository.listPlayers(tournamentId),
+          tournamentRepository.listGames(tournamentId),
+          tournamentRepository.listRounds(tournamentId)
         ]);
         let roundNumber: number;
         try {
@@ -358,11 +520,17 @@ export function createApp({
         }
         const pairing = pairNextRound(players, games);
         const roundId = await tournamentRepository.publishRound(
+          tournamentId,
           roundNumber,
           pairing.pairs,
           pairing.byes
         );
-        broadcastTournament({ type: "round_published", roundNumber, roundId });
+        broadcastTournament({
+          type: "round_published",
+          tournamentId,
+          roundNumber,
+          roundId
+        });
         response.status(201).json({ roundNumber, roundId, ...pairing });
       })
     );
@@ -373,16 +541,17 @@ export function createApp({
       asyncRoute(async (request, response) => {
         const gameId = routeUuid(request, "id");
         const playerId = request.auth?.sub;
+        const tournamentId = playerTournamentId(request);
         if (!gameId) {
           response.status(400).json({ error: "invalid_game_id" });
           return;
         }
-        if (!playerId) {
+        if (!playerId || !tournamentId) {
           response.status(401).json({ error: "authentication_required" });
           return;
         }
         response.json({
-          state: await gameService.getState(gameId, playerId)
+          state: await gameService.getState(gameId, playerId, tournamentId)
         });
       })
     );
@@ -393,15 +562,16 @@ export function createApp({
       asyncRoute(async (request, response) => {
         const gameId = routeUuid(request, "id");
         const playerId = request.auth?.sub;
+        const tournamentId = playerTournamentId(request);
         if (!gameId) {
           response.status(400).json({ error: "invalid_game_id" });
           return;
         }
-        if (!playerId) {
+        if (!playerId || !tournamentId) {
           response.status(401).json({ error: "authentication_required" });
           return;
         }
-        await gameService.getState(gameId, playerId);
+        await gameService.getState(gameId, playerId, tournamentId);
         response.json({ moves: await tournamentRepository.listMoves(gameId) });
       })
     );
@@ -412,15 +582,16 @@ export function createApp({
       asyncRoute(async (request, response) => {
         const gameId = routeUuid(request, "id");
         const playerId = request.auth?.sub;
+        const tournamentId = playerTournamentId(request);
         if (!gameId) {
           response.status(400).json({ error: "invalid_game_id" });
           return;
         }
-        if (!playerId) {
+        if (!playerId || !tournamentId) {
           response.status(401).json({ error: "authentication_required" });
           return;
         }
-        const state = await gameService.getState(gameId, playerId);
+        const state = await gameService.getState(gameId, playerId, tournamentId);
         const proposals = await tournamentRepository.listScheduleProposals(
           gameId
         );
@@ -434,8 +605,9 @@ export function createApp({
       asyncRoute(async (request, response) => {
         const gameId = routeUuid(request, "id");
         const playerId = request.auth?.sub;
+        const tournamentId = playerTournamentId(request);
         const proposedAt = request.body?.proposedAt;
-        if (!gameId || !playerId || !isRecord(request.body) || typeof proposedAt !== "string") {
+        if (!gameId || !playerId || !tournamentId || !isRecord(request.body) || typeof proposedAt !== "string") {
           response.status(400).json({ error: "invalid_schedule" });
           return;
         }
@@ -443,6 +615,7 @@ export function createApp({
           response.status(400).json({ error: "schedule_must_be_a_future_utc_time" });
           return;
         }
+        await gameService.getState(gameId, playerId, tournamentId);
         const proposal = await tournamentRepository.proposeSchedule(
           gameId,
           playerId,
@@ -452,7 +625,12 @@ export function createApp({
           response.status(409).json({ error: "schedule_proposal_unavailable" });
           return;
         }
-        broadcastTournament({ type: "schedule_proposed", gameId, proposalId: proposal.id });
+        broadcastTournament({
+          type: "schedule_proposed",
+          tournamentId,
+          gameId,
+          proposalId: proposal.id
+        });
         response.status(201).json({ proposal });
       })
     );
@@ -464,9 +642,11 @@ export function createApp({
         const gameId = routeUuid(request, "id");
         const proposalId = routeUuid(request, "proposalId");
         const playerId = request.auth?.sub;
+        const tournamentId = playerTournamentId(request);
         const body = request.body as unknown;
         if (
           !playerId ||
+          !tournamentId ||
           !gameId ||
           !proposalId ||
           !isRecord(body) ||
@@ -475,6 +655,7 @@ export function createApp({
           response.status(400).json({ error: "invalid_schedule_response" });
           return;
         }
+        await gameService.getState(gameId, playerId, tournamentId);
         let counterAt: string | null = null;
         if (body.action === "counter") {
           if (typeof body.proposedAt !== "string" || !isFutureTimestamp(body.proposedAt)) {
@@ -500,6 +681,7 @@ export function createApp({
         }
         broadcastTournament({
           type: "schedule_response",
+          tournamentId,
           gameId,
           proposalId: proposal.id
         });
@@ -603,20 +785,55 @@ export function createApp({
     );
 
     app.post(
-      "/api/admin/players/:id/withdraw",
+      "/api/admin/tournaments/:tournamentId/players/:playerId/withdraw",
       authenticate(config.jwtSecret, "admin"),
       asyncRoute(async (request, response) => {
-        const playerId = routeUuid(request, "id");
-        if (!playerId) {
+        const tournamentId = routeUuid(request, "tournamentId");
+        const playerId = routeUuid(request, "playerId");
+        if (!tournamentId || !playerId) {
           response.status(400).json({ error: "invalid_player_id" });
           return;
         }
-        const player = await tournamentRepository.withdrawPlayer(playerId);
+        const player = await tournamentRepository.withdrawPlayer(
+          tournamentId,
+          playerId
+        );
         if (!player) {
           response.status(404).json({ error: "approved_player_not_found" });
           return;
         }
-        broadcastTournament({ type: "player_withdrawn", playerId: player.id });
+        broadcastTournament({
+          type: "player_withdrawn",
+          tournamentId,
+          playerId: player.id
+        });
+        response.json({ player });
+      })
+    );
+
+    app.post(
+      "/api/admin/tournaments/:tournamentId/players/:playerId/reenroll",
+      authenticate(config.jwtSecret, "admin"),
+      asyncRoute(async (request, response) => {
+        const tournamentId = routeUuid(request, "tournamentId");
+        const playerId = routeUuid(request, "playerId");
+        if (!tournamentId || !playerId) {
+          response.status(400).json({ error: "invalid_player_or_tournament_id" });
+          return;
+        }
+        const player = await tournamentRepository.reenrollPlayer(
+          tournamentId,
+          playerId
+        );
+        if (!player) {
+          response.status(409).json({ error: "player_cannot_be_reenrolled" });
+          return;
+        }
+        broadcastTournament({
+          type: "player_reenrolled",
+          tournamentId,
+          playerId
+        });
         response.json({ player });
       })
     );
@@ -628,7 +845,8 @@ export function createApp({
         const status =
           error.code === "game_not_found"
             ? 404
-            : error.code === "not_a_game_participant"
+            : error.code === "not_a_game_participant" ||
+                error.code === "game_not_in_tournament"
               ? 403
               : 409;
         response.status(status).json({ error: error.code });

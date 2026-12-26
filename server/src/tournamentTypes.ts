@@ -11,10 +11,13 @@ export interface TournamentPlayer {
   id: string;
   displayName: string;
   status: "pending" | "approved" | "withdrawn";
+  createdAt: string;
+  accountDeleted: boolean;
 }
 
 export interface TournamentGame {
   id: string;
+  tournamentId: string;
   roundId: string;
   roundNumber: number;
   whitePlayerId: string;

@@ -4,6 +4,7 @@ import jwt from "jsonwebtoken";
 export interface AuthClaims {
   sub: string;
   role: "player" | "admin";
+  tournamentId?: string;
 }
 
 declare global {
@@ -27,7 +28,22 @@ export function verifyAuthToken(
     ) {
       return null;
     }
-    return { sub: decoded.sub, role: decoded.role };
+    if (
+      decoded.role === "player" &&
+      (typeof decoded.tournamentId !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+          decoded.tournamentId
+        ))
+    ) {
+      return null;
+    }
+    return {
+      sub: decoded.sub,
+      role: decoded.role,
+      ...(typeof decoded.tournamentId === "string"
+        ? { tournamentId: decoded.tournamentId }
+        : {})
+    };
   } catch {
     return null;
   }

@@ -17,6 +17,7 @@ const startTime = 1_700_000_000_000;
 function activeGame(overrides: Partial<TournamentGame> = {}): TournamentGame {
   return {
     id: "game-1",
+    tournamentId: "00000000-0000-4000-8000-000000000001",
     roundId: "round-1",
     roundNumber: 1,
     whitePlayerId: "white-player",

@@ -7,6 +7,14 @@ export interface Player {
   displayName: string;
   status: "pending" | "approved" | "withdrawn";
   createdAt: string;
+  accountDeleted: boolean;
+}
+
+export interface Tournament {
+  id: string;
+  name: string;
+  status: "registration" | "running" | "complete";
+  createdAt: string;
 }
 
 export interface RoundGame {
@@ -56,13 +64,19 @@ function toUtc(localValue: string): string | null {
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
 
-function useRounds() {
+function useRounds(tournamentId: string) {
   const [rounds, setRounds] = useState<Round[]>([]);
   const [error, setError] = useState("");
 
   async function refreshRounds() {
+    if (!tournamentId) {
+      setRounds([]);
+      return;
+    }
     try {
-      const response = await request<RoundsResponse>("/api/tournament/rounds");
+      const response = await request<RoundsResponse>(
+        `/api/tournaments/${tournamentId}/rounds`
+      );
       setRounds(response.rounds);
       setError("");
     } catch (failure) {
@@ -72,7 +86,7 @@ function useRounds() {
 
   useEffect(() => {
     void refreshRounds();
-  }, []);
+  }, [tournamentId]);
 
   return { rounds, error, refreshRounds, setError };
 }
@@ -219,6 +233,7 @@ export function SchedulePanel({ game, token, playerId }: SchedulePanelProps) {
 
 interface PlayerDashboardProps {
   token: string;
+  tournamentId: string;
   playerId: string;
   playerName: string;
   onOpenGame: (game: RoundGame) => void;
@@ -226,17 +241,20 @@ interface PlayerDashboardProps {
 
 export function PlayerDashboard({
   token,
+  tournamentId,
   playerId,
   playerName,
   onOpenGame
 }: PlayerDashboardProps) {
   const [standings, setStandings] = useState<Standing[]>([]);
   const [loadingError, setLoadingError] = useState("");
-  const { rounds, error: roundsError, refreshRounds } = useRounds();
+  const { rounds, error: roundsError, refreshRounds } = useRounds(tournamentId);
 
   async function refreshStandings() {
     try {
-      const result = await request<StandingsResponse>("/api/tournament/standings");
+      const result = await request<StandingsResponse>(
+        `/api/tournaments/${tournamentId}/standings`
+      );
       setStandings(result.standings);
       setLoadingError("");
     } catch (failure) {
@@ -248,7 +266,7 @@ export function PlayerDashboard({
 
   useEffect(() => {
     void refreshStandings();
-  }, []);
+  }, [tournamentId]);
 
   useEffect(() => {
     const socket = io({ path: "/socket.io", auth: { token } });
@@ -257,7 +275,7 @@ export function PlayerDashboard({
       void refreshRounds();
     });
     return () => socket.disconnect();
-  }, [token]);
+  }, [token, tournamentId]);
 
   const myGames = rounds.flatMap((round) =>
     round.games
@@ -366,16 +384,31 @@ export function PlayerDashboard({
 interface AdminDashboardProps {
   token: string;
   players: Player[];
+  tournaments: Tournament[];
+  selectedTournamentId: string;
+  onSelectTournament: (tournamentId: string) => void;
+  onTournamentCreated: (tournament: Tournament) => Promise<void>;
+  onRefreshTournaments: () => Promise<void>;
   onRefreshPlayers: () => Promise<void>;
 }
 
 export function AdminDashboard({
   token,
   players,
+  tournaments,
+  selectedTournamentId,
+  onSelectTournament,
+  onTournamentCreated,
+  onRefreshTournaments,
   onRefreshPlayers
 }: AdminDashboardProps) {
-  const { rounds, error, refreshRounds, setError } = useRounds();
+  const { rounds, error, refreshRounds, setError } =
+    useRounds(selectedTournamentId);
   const [working, setWorking] = useState(false);
+  const [newTournamentName, setNewTournamentName] = useState("");
+  const tournament = tournaments.find(
+    (item) => item.id === selectedTournamentId
+  );
   const approvedCount = players.filter(
     (player) => player.status === "approved"
   ).length;
@@ -385,17 +418,22 @@ export function AdminDashboard({
   );
 
   async function refreshAll() {
-    await Promise.all([onRefreshPlayers(), refreshRounds()]);
+    await Promise.all([
+      onRefreshTournaments(),
+      selectedTournamentId ? onRefreshPlayers() : Promise.resolve(),
+      refreshRounds()
+    ]);
   }
 
   useEffect(() => {
     const socket = io({ path: "/socket.io", auth: { token } });
     socket.on("tournament:updated", () => {
+      void onRefreshTournaments();
       void onRefreshPlayers();
       void refreshRounds();
     });
     return () => socket.disconnect();
-  }, [token]);
+  }, [token, selectedTournamentId]);
 
   async function action<T>(
     url: string,
@@ -430,18 +468,79 @@ export function AdminDashboard({
     );
   }
 
+  async function createTournament(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setWorking(true);
+    try {
+      const result = await request<{ tournament: Tournament }>(
+        "/api/admin/tournaments",
+        { token, method: "POST", body: { name: newTournamentName } }
+      );
+      setNewTournamentName("");
+      await onTournamentCreated(result.tournament);
+      setError("Tournament created and registration opened.");
+    } catch (failure) {
+      setError(
+        failure instanceof Error
+          ? failure.message.replaceAll("_", " ")
+          : "Could not create tournament."
+      );
+    } finally {
+      setWorking(false);
+    }
+  }
+
   return (
     <div className="tournament-view">
       <div className="section-heading">
         <div>
-          <p className="eyebrow">REGISTRATION & TOURNAMENT</p>
-          <h2>Player approvals</h2>
+          <p className="eyebrow">ADMINISTRATION</p>
+          <h2>Tournaments</h2>
         </div>
         <button className="secondary-button" onClick={() => void refreshAll()}>Refresh</button>
       </div>
-      <p className="count">{approvedCount} of 15 approved · at least 7 to start</p>
+      <form className="schedule-form" onSubmit={(event) => void createTournament(event)}>
+        <label>
+          New tournament name
+          <input
+            maxLength={64}
+            value={newTournamentName}
+            onChange={(event) => setNewTournamentName(event.target.value)}
+            required
+          />
+        </label>
+        <button className="primary-button" disabled={working} type="submit">
+          Create tournament
+        </button>
+      </form>
+      <label>
+        Manage tournament
+        <select
+          value={selectedTournamentId}
+          onChange={(event) => onSelectTournament(event.target.value)}
+        >
+          <option value="">Select a tournament</option>
+          {tournaments.map((item) => (
+            <option value={item.id} key={item.id}>
+              {item.name} · {item.status}
+            </option>
+          ))}
+        </select>
+      </label>
       {(error) && <p className="notice" role="status">{error.replaceAll("_", " ")}</p>}
 
+      {!tournament ? (
+        <p className="empty-state">Create or select a tournament to manage it.</p>
+      ) : (
+        <>
+      <section className="dashboard-section">
+        <h3>{tournament.name}</h3>
+        <p className="count">
+          Status: {tournament.status} · {approvedCount} of 15 approved
+        </p>
+      </section>
+      <section className="dashboard-section">
+        <h3>Player approvals</h3>
       <div className="player-list">
         {players.length === 0 ? (
           <p className="empty-state">No players have registered yet.</p>
@@ -449,15 +548,19 @@ export function AdminDashboard({
           <div className="player-row" key={player.id}>
             <div>
               <strong>{player.displayName}</strong>
-              <span className={`status status-${player.status}`}>{player.status}</span>
+              <span className={`status status-${player.status}`}>
+                {player.accountDeleted ? "account deleted" : player.status}
+              </span>
             </div>
-            {player.status === "pending" && approvedCount < 15 && (
+            {!player.accountDeleted &&
+              player.status === "pending" &&
+              approvedCount < 15 && (
               <button
                 className="approve-button"
                 disabled={working}
                 onClick={() =>
                   void action(
-                    `/api/admin/players/${player.id}/approve`,
+                    `/api/admin/tournaments/${tournament.id}/players/${player.id}/approve`,
                     {},
                     "Player approved."
                   )
@@ -466,14 +569,14 @@ export function AdminDashboard({
                 Approve
               </button>
             )}
-            {player.status === "approved" && (
+            {!player.accountDeleted && player.status === "approved" && (
               <button
                 className="secondary-button"
                 disabled={working}
                 onClick={() => {
                   if (window.confirm(`Withdraw ${player.displayName} from future rounds?`)) {
                     void action(
-                      `/api/admin/players/${player.id}/withdraw`,
+                      `/api/admin/tournaments/${tournament.id}/players/${player.id}/withdraw`,
                       {},
                       "Player withdrawn."
                     );
@@ -483,17 +586,60 @@ export function AdminDashboard({
                 Withdraw
               </button>
             )}
+            {!player.accountDeleted && player.status === "withdrawn" &&
+              tournament.status !== "complete" && (
+              <button
+                className="secondary-button"
+                disabled={working}
+                onClick={() =>
+                  void action(
+                    `/api/admin/tournaments/${tournament.id}/players/${player.id}/reenroll`,
+                    {},
+                    "Player re-enrolled for future rounds."
+                  )
+                }
+              >
+                Re-enroll
+              </button>
+            )}
+            {!player.accountDeleted && (
+              <button
+                className="text-button"
+                disabled={working}
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      `Disable ${player.displayName}'s account in every tournament? Their history will be kept.`
+                    )
+                  ) {
+                    void action(
+                      `/api/admin/players/${player.id}/delete`,
+                      {},
+                      "Account disabled everywhere; history preserved."
+                    );
+                  }
+                }}
+              >
+                Delete account
+              </button>
+            )}
           </div>
         ))}
       </div>
+      </section>
 
       <div className="round-admin-actions">
         <button
           className="primary-button"
-          disabled={working || approvedCount < 7 || !allResultsRecorded}
+          disabled={
+            working ||
+            tournament.status !== "running" ||
+            approvedCount < 7 ||
+            !allResultsRecorded
+          }
           onClick={() =>
             void action(
-              "/api/admin/rounds/publish",
+              `/api/admin/tournaments/${tournament.id}/rounds/publish`,
               {},
               "Next round published."
             )
@@ -501,19 +647,40 @@ export function AdminDashboard({
         >
           Publish next round
         </button>
-        {!hasPublishedRounds && (
+        {tournament.status === "registration" && !hasPublishedRounds && (
           <button
             className="secondary-button"
-            disabled={working}
+            disabled={working || approvedCount !== 15}
             onClick={() =>
               void action(
-                "/api/admin/tournament/start",
+                `/api/admin/tournaments/${tournament.id}/start`,
                 {},
                 "Tournament started."
               )
             }
           >
             Start tournament
+          </button>
+        )}
+        {tournament.status !== "complete" && (
+          <button
+            className="secondary-button"
+            disabled={working || !allResultsRecorded}
+            onClick={() => {
+              if (
+                window.confirm(
+                  "End this tournament? It cannot accept more players or rounds."
+                )
+              ) {
+                void action(
+                  `/api/admin/tournaments/${tournament.id}/end`,
+                  {},
+                  "Tournament ended."
+                );
+              }
+            }}
+          >
+            End tournament
           </button>
         )}
       </div>
@@ -543,6 +710,8 @@ export function AdminDashboard({
           </div>
         ))}
       </section>
+        </>
+      )}
     </div>
   );
 }
