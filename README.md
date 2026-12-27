@@ -15,8 +15,9 @@ are shared across events while approvals and withdrawals belong to one event.
    `0003_games_rounds_and_scheduling.sql`, then
    `0004_ready_starts_without_schedule.sql` and
    `0005_reversible_game_ready.sql`, `0006_require_15_approved_to_start.sql`,
-   and `0007_multiple_tournaments_and_admin_controls.sql`.
-   If your database already has `0001`–`0005`, apply `0006` and `0007`.
+   `0007_multiple_tournaments_and_admin_controls.sql`, and
+   `0008_fix_registration_rpc_status_ambiguity.sql`.
+   If your database already has `0001`–`0007`, apply only `0008`.
 2. Copy `.env.example` to `.env` and set `SUPABASE_URL` and the server-only
    `SUPABASE_SECRET_KEY` from Supabase's **Connect** panel.
 3. Choose a shared player password and a separate admin password. Generate a

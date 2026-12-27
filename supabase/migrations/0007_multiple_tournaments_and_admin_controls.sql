@@ -105,9 +105,9 @@ declare
   player_row public.players%rowtype;
   inserted_count integer;
 begin
-  select status into event_status
-  from public.tournaments
-  where id = p_tournament_id
+  select tournament_row.status into event_status
+  from public.tournaments tournament_row
+  where tournament_row.id = p_tournament_id
   for update;
 
   if not found then
