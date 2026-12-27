@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { GameReview } from "./GameReview";
 import { io } from "socket.io-client";
 import { request } from "./api";
 
@@ -249,6 +250,7 @@ export function PlayerDashboard({
   const [standings, setStandings] = useState<Standing[]>([]);
   const [loadingError, setLoadingError] = useState("");
   const { rounds, error: roundsError, refreshRounds } = useRounds(tournamentId);
+  const [reviewGame, setReviewGame] = useState<(RoundGame & { roundNumber: number }) | null>(null);
 
   async function refreshStandings() {
     try {
@@ -285,6 +287,21 @@ export function PlayerDashboard({
       )
       .map((game) => ({ ...game, roundNumber: round.roundNumber }))
   );
+
+  if (reviewGame) {
+    return (
+      <GameReview
+        gameId={reviewGame.id}
+        token={token}
+        roundNumber={reviewGame.roundNumber}
+        whiteName={reviewGame.whiteName}
+        blackName={reviewGame.blackName ?? "Bye"}
+        result={reviewGame.result}
+        resultReason={reviewGame.resultReason}
+        onClose={() => setReviewGame(null)}
+      />
+    );
+  }
 
   return (
     <div className="tournament-view">
@@ -323,6 +340,11 @@ export function PlayerDashboard({
               {game.blackPlayerId && game.status !== "complete" && (
                 <button className="primary-button" onClick={() => onOpenGame(game)}>
                   Open match
+                </button>
+              )}
+              {game.blackPlayerId && game.status === "complete" && (
+                <button className="secondary-button" onClick={() => setReviewGame(game)}>
+                  View game
                 </button>
               )}
               {game.result && <span className="status">{game.result.replaceAll("_", " ")}</span>}
@@ -372,6 +394,14 @@ export function PlayerDashboard({
                 {game.whiteName} vs {game.blackName ?? "Bye"}
                 {" · "}{game.result?.replaceAll("_", " ") ?? game.status}
                 {game.scheduledAt ? ` · ${localDate(game.scheduledAt)}` : ""}
+                {game.blackPlayerId && game.status === "complete" && (
+                  <button
+                    className="text-button"
+                    onClick={() => setReviewGame({ ...game, roundNumber: round.roundNumber })}
+                  >
+                    View game
+                  </button>
+                )}
               </p>
             ))}
           </div>

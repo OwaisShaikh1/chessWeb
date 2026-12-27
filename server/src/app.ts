@@ -577,7 +577,12 @@ export function createApp({
           response.status(401).json({ error: "authentication_required" });
           return;
         }
-        await gameService.getState(gameId, playerId, tournamentId);
+        // Finished games are open to everyone in the tournament;
+        // unfinished ones only to the two players.
+        const game = await tournamentRepository.getGame(gameId);
+        if (game?.status !== "complete" || game.tournamentId !== tournamentId) {
+          await gameService.getState(gameId, playerId, tournamentId);
+        }
         response.json({ moves: await tournamentRepository.listMoves(gameId) });
       })
     );
