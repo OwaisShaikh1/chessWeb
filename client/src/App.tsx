@@ -39,6 +39,7 @@ function readableError(error: unknown): string {
       "Registration is closed because this tournament has already started.",
     invalid_registration: "Use a name up to 32 characters and a password of 8–72 bytes.",
     invalid_credentials: "The name or password is incorrect.",
+    too_many_requests: "Too many attempts from this network. Please wait 15 minutes and try again.",
     server_error_500:
       "The server failed while handling the request. Check the server terminal.",
     player_not_approved: "Your account is waiting for admin approval.",

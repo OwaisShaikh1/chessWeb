@@ -124,17 +124,23 @@ export function createApp({
   broadcastTournament = () => {}
 }: AppDependencies) {
   const app = express();
+  app.set("trust proxy", 1);
+  const tooManyRequests = (_request: Request, response: Response): void => {
+    response.status(429).json({ error: "too_many_requests" });
+  };
   const loginLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: 10,
     standardHeaders: true,
-    legacyHeaders: false
+    legacyHeaders: false,
+    handler: tooManyRequests
   });
   const registrationLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: 20,
     standardHeaders: true,
-    legacyHeaders: false
+    legacyHeaders: false,
+    handler: tooManyRequests
   });
 
   app.disable("x-powered-by");

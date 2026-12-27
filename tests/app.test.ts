@@ -386,4 +386,34 @@ describe("registration and admin tournament controls", () => {
     expect(disabledLogin.status).toBe(403);
     expect(disabledLogin.body.error).toBe("player_account_deleted");
   });
+
+  it("applies registration rate limits per forwarded client IP", async () => {
+    const isolatedRepository = new MemoryPlayerRepository();
+    const isolatedApp = createApp({
+      repository: isolatedRepository,
+      config
+    });
+    const makeRegistration = (ip: string) =>
+      request(isolatedApp)
+        .post("/api/auth/register")
+        .set("X-Forwarded-For", ip)
+        .send({
+          name: "Same Name",
+          password: "shared-player-password",
+          tournamentId: firstTournamentId
+        });
+
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const result = await makeRegistration("192.0.2.10");
+      expect(result.status).not.toBe(429);
+    }
+
+    const limited = await makeRegistration("192.0.2.10");
+    expect(limited.status).toBe(429);
+    expect(limited.body.error).toBe("too_many_requests");
+
+    const otherClient = await makeRegistration("192.0.2.11");
+    expect(otherClient.status).toBe(409);
+    expect(otherClient.body.error).toBe("already_registered_for_tournament");
+  });
 });
