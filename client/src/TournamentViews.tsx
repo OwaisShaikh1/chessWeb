@@ -650,7 +650,7 @@ export function AdminDashboard({
         {tournament.status === "registration" && !hasPublishedRounds && (
           <button
             className="secondary-button"
-            disabled={working || approvedCount !== 15}
+            disabled={working || approvedCount < 9 || approvedCount > 15}
             onClick={() =>
               void action(
                 `/api/admin/tournaments/${tournament.id}/start`,
@@ -684,6 +684,15 @@ export function AdminDashboard({
           </button>
         )}
       </div>
+      {tournament.status === "registration" && approvedCount < 9 && (
+        <p className="hint">
+          Approve {9 - approvedCount} more player(s) to start (9 to 15 allowed).
+          Publish next round unlocks after the tournament starts.
+        </p>
+      )}
+      {tournament.status === "running" && approvedCount < 7 && (
+        <p className="hint">At least 7 approved players are needed to publish a round.</p>
+      )}
       {hasPublishedRounds && !allResultsRecorded && (
         <p className="hint">
           Round {rounds[rounds.length - 1].roundNumber} is published. Matches

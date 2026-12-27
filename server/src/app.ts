@@ -373,16 +373,16 @@ export function createApp({
           return;
         }
         const players = await tournamentRepository.listPlayers(tournamentId);
-        if (players.filter((player) => player.status === "approved").length !== 15) {
+        if (players.filter((player) => player.status === "approved").length < 9) {
           response.status(409).json({
-            error: "exactly_15_approved_players_required"
+            error: "at_least_9_approved_players_required"
           });
           return;
         }
         const result = await tournamentRepository.startTournament(tournamentId);
         if (result === "not_enough_approved") {
           response.status(409).json({
-            error: "exactly_15_approved_players_required"
+            error: "at_least_9_approved_players_required"
           });
           return;
         }

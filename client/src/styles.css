@@ -190,3 +190,5 @@ tr:last-child td { border-bottom: 0; }
   .board-art { display: none; }
   .brand { font-size: 14px; }
 }
+
+button:disabled { opacity: 0.45; cursor: not-allowed; }

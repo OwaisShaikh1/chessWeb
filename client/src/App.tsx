@@ -43,8 +43,8 @@ function readableError(error: unknown): string {
     server_error_500:
       "The server failed while handling the request. Check the server terminal.",
     player_not_approved: "Your account is waiting for admin approval.",
-    exactly_15_approved_players_required:
-      "Exactly 15 players must be approved before the tournament can start.",
+    at_least_9_approved_players_required:
+      "Approve at least 9 players before starting the tournament.",
     maximum_15_approved_players:
       "The tournament can have no more than 15 approved players.",
     tournament_already_started: "The tournament has already started.",

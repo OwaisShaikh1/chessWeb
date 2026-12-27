@@ -154,7 +154,7 @@ function createMemoryTournamentStore(
       const count = (await this.listPlayers(tournamentId)).filter(
         (player) => player.status === "approved"
       ).length;
-      if (count < 15) return "not_enough_approved";
+      if (count < 9) return "not_enough_approved";
       if (count > 15) return "max_players_exceeded";
       tournament.status = "running";
       return "started";
@@ -259,7 +259,7 @@ describe("registration and admin tournament controls", () => {
     expect(pendingLogin.status).toBe(403);
   });
 
-  it("requires exactly 15 approved players before starting a tournament", async () => {
+  it("requires at least 9 approved players before starting a tournament", async () => {
     const denied = await request(app).get(
       `/api/admin/tournaments/${firstTournamentId}/players`
     );
@@ -284,7 +284,7 @@ describe("registration and admin tournament controls", () => {
       });
     }
 
-    for (const player of repository.players.slice(0, 14)) {
+    for (const player of repository.players.slice(0, 8)) {
       const approval = await request(app)
         .post(
           `/api/admin/tournaments/${firstTournamentId}/players/${player.id}/approve`
@@ -293,20 +293,29 @@ describe("registration and admin tournament controls", () => {
       expect(approval.status).toBe(200);
     }
 
-    const fourteenApproved = await request(app)
+    const eightApproved = await request(app)
       .post(`/api/admin/tournaments/${firstTournamentId}/start`)
       .set("Authorization", `Bearer ${adminToken}`);
-    expect(fourteenApproved.status).toBe(409);
-    expect(fourteenApproved.body.error).toBe(
-      "exactly_15_approved_players_required"
+    expect(eightApproved.status).toBe(409);
+    expect(eightApproved.body.error).toBe(
+      "at_least_9_approved_players_required"
     );
 
-    const fifteenthApproval = await request(app)
+    const ninthApproval = await request(app)
       .post(
-        `/api/admin/tournaments/${firstTournamentId}/players/${repository.players[14].id}/approve`
+        `/api/admin/tournaments/${firstTournamentId}/players/${repository.players[8].id}/approve`
       )
       .set("Authorization", `Bearer ${adminToken}`);
-    expect(fifteenthApproval.status).toBe(200);
+    expect(ninthApproval.status).toBe(200);
+
+    for (const player of repository.players.slice(9, 15)) {
+      const approval = await request(app)
+        .post(
+          `/api/admin/tournaments/${firstTournamentId}/players/${player.id}/approve`
+        )
+        .set("Authorization", `Bearer ${adminToken}`);
+      expect(approval.status).toBe(200);
+    }
 
     const sixteenthApproval = await request(app)
       .post(
